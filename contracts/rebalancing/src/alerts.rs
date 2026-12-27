@@ -46,7 +46,7 @@
 //! All persistence is routed through [`AlertDataKey`], stored under
 //! `env.storage().persistent()`.
 
-use soroban_sdk::{contracttype, symbol_short, Env, String, Symbol, Vec};
+use soroban_sdk::{contracttype, symbol_short, Env, Map, String, Symbol, Vec};
 
 use crate::RebalancingError;
 
@@ -512,10 +512,11 @@ impl<'a> AlertMonitor<'a> {
             Some(c) => c,
             None => return 0,
         };
-        if !config.alerts_enabled {
+        if !config.alerts_enabled || config.thresholds.is_empty() || observations.is_empty() {
             return 0;
         }
 
+        let obs_map = self.build_observation_map(&observations);
         let now = self.env.ledger().timestamp();
         let mut fired: u32 = 0;
 
@@ -524,7 +525,7 @@ impl<'a> AlertMonitor<'a> {
             if !t.enabled {
                 continue;
             }
-            if let Some(observed) = Self::find_observation(&observations, t.metric, &t.asset) {
+            if let Some(observed) = obs_map.get((t.metric, t.asset.clone())) {
                 if self.evaluate_threshold(&t, observed) {
                     self.emit_and_record(portfolio_id, &t, observed, now);
                     self.update_statistics(portfolio_id, &t, now);
@@ -536,19 +537,21 @@ impl<'a> AlertMonitor<'a> {
         fired
     }
 
-    /// Find the observation matching a threshold's `(metric, asset)`, if any.
-    fn find_observation(
+    /// Build a `(metric, asset) -> value` lookup map in O(o) so threshold
+    /// evaluation resolves each threshold without rescanning `observations`.
+    ///
+    /// Iterates in reverse so that if duplicate `(metric, asset)` entries are
+    /// supplied, the first occurrence takes precedence.
+    fn build_observation_map(
+        &self,
         observations: &Vec<MetricObservation>,
-        metric: MetricType,
-        asset: &Symbol,
-    ) -> Option<i128> {
-        for i in 0..observations.len() {
+    ) -> Map<(MetricType, Symbol), i128> {
+        let mut map: Map<(MetricType, Symbol), i128> = Map::new(self.env);
+        for i in (0..observations.len()).rev() {
             let obs = observations.get(i).unwrap();
-            if obs.metric == metric && obs.asset == *asset {
-                return Some(obs.value);
-            }
+            map.set((obs.metric, obs.asset), obs.value);
         }
-        None
+        map
     }
 
     /// Evaluate whether a threshold is breached by the observed value.
