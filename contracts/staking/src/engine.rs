@@ -222,27 +222,57 @@ impl<'a> YieldEngine<'a> {
 
     // --- history ---------------------------------------------------------
 
-    /// The full yield history for a `(staker, asset)` pair, oldest first.
-    pub fn history(&self, staker: &Address, asset: &Symbol) -> Vec<YieldHistoryEntry> {
-        let key = YieldDataKey::History(staker.clone(), asset.clone());
-        self.env
-            .storage()
-            .persistent()
-            .get(&key)
-            .unwrap_or_else(|| Vec::new(self.env))
+    /// Number of yield history entries recorded for a `(staker, asset)` pair.
+    pub fn history_len(&self, staker: &Address, asset: &Symbol) -> u64 {
+        let count_key = YieldDataKey::HistoryCount(staker.clone(), asset.clone());
+        self.env.storage().persistent().get(&count_key).unwrap_or(0)
     }
 
-    /// Append an entry to a pair's history log.
+    /// Paginated slice of yield history for a `(staker, asset)` pair, oldest
+    /// first, starting at 0-based `offset` and returning at most `limit` items.
+    pub fn history_page(
+        &self,
+        staker: &Address,
+        asset: &Symbol,
+        offset: u64,
+        limit: u64,
+    ) -> Vec<YieldHistoryEntry> {
+        let count = self.history_len(staker, asset);
+        let mut page = Vec::new(self.env);
+        if offset >= count || limit == 0 {
+            return page;
+        }
+        let end = offset.saturating_add(limit).min(count);
+        for seq in offset..end {
+            let entry_key = YieldDataKey::HistoryEntry(staker.clone(), asset.clone(), seq);
+            if let Some(entry) = self
+                .env
+                .storage()
+                .persistent()
+                .get::<YieldDataKey, YieldHistoryEntry>(&entry_key)
+            {
+                page.push_back(entry);
+            }
+        }
+        page
+    }
+
+    /// The full yield history for a `(staker, asset)` pair, oldest first.
+    pub fn history(&self, staker: &Address, asset: &Symbol) -> Vec<YieldHistoryEntry> {
+        let count = self.history_len(staker, asset);
+        self.history_page(staker, asset, 0, count)
+    }
+
+    /// Append an entry to a pair's history log in O(1) storage operations.
+    ///
+    /// Each entry is persisted under its own sequence-numbered key so append
+    /// cost remains constant regardless of history length.
     fn append_history(&self, staker: &Address, asset: &Symbol, entry: YieldHistoryEntry) {
-        let key = YieldDataKey::History(staker.clone(), asset.clone());
-        let mut log: Vec<YieldHistoryEntry> = self
-            .env
-            .storage()
-            .persistent()
-            .get(&key)
-            .unwrap_or_else(|| Vec::new(self.env));
-        log.push_back(entry);
-        self.env.storage().persistent().set(&key, &log);
+        let count_key = YieldDataKey::HistoryCount(staker.clone(), asset.clone());
+        let seq: u64 = self.env.storage().persistent().get(&count_key).unwrap_or(0);
+        let entry_key = YieldDataKey::HistoryEntry(staker.clone(), asset.clone(), seq);
+        self.env.storage().persistent().set(&entry_key, &entry);
+        self.env.storage().persistent().set(&count_key, &(seq + 1));
     }
 
     // --- distribution scheduling ----------------------------------------

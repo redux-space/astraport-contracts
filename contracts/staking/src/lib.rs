@@ -950,6 +950,22 @@ impl StakingContract {
         YieldEngine::new(&env).history(&staker, &asset)
     }
 
+    /// Number of yield history entries recorded for a staker/asset pair.
+    pub fn yield_history_len(env: Env, staker: Address, asset: Symbol) -> u64 {
+        YieldEngine::new(&env).history_len(&staker, &asset)
+    }
+
+    /// Paginated yield history for a staker/asset pair, oldest entry first.
+    pub fn yield_history_page(
+        env: Env,
+        staker: Address,
+        asset: Symbol,
+        offset: u64,
+        limit: u64,
+    ) -> Vec<YieldHistoryEntry> {
+        YieldEngine::new(&env).history_page(&staker, &asset, offset, limit)
+    }
+
     /// Project future earnings over a horizon.
     pub fn project_yield(
         _env: Env,
