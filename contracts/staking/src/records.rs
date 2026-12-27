@@ -158,8 +158,13 @@ pub struct LockPosition {
 pub enum YieldDataKey {
     /// The active [`YieldRecord`] for a `(staker, asset)` pair.
     Record(Address, Symbol),
-    /// The [`YieldHistoryEntry`] list for a `(staker, asset)` pair.
+    /// Legacy [`YieldHistoryEntry`] list for a `(staker, asset)` pair.
     History(Address, Symbol),
+    /// Number of sequence-indexed [`YieldHistoryEntry`] records for a `(staker, asset)` pair.
+    HistoryCount(Address, Symbol),
+    /// Individual [`YieldHistoryEntry`] keyed by `(staker, asset, seq)` for O(1) appends
+    /// and paginated retrieval.
+    HistoryEntry(Address, Symbol, u64),
     /// The [`DistributionSchedule`] list for a `(staker, asset)` pair.
     Schedule(Address, Symbol),
     /// The contract admin address set during `initialize`.

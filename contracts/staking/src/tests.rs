@@ -2268,3 +2268,165 @@ fn test_stake_at_exact_threshold_no_alert() {
         "balance == threshold should not trigger alert"
     );
 }
+
+// ===========================================================================
+// Paginated Yield History & O(1) Append Cost Tests
+// ===========================================================================
+
+#[test]
+fn test_yield_history_paginated_storage() {
+    let (env, client) = setup();
+    env.ledger().set_timestamp(1_000);
+    let staker = Address::generate(&env);
+    let asset = symbol_short!("XLM");
+
+    // Empty history initially
+    assert_eq!(client.yield_history_len(&staker, &asset), 0);
+    assert_eq!(client.yield_history(&staker, &asset).len(), 0);
+    assert_eq!(client.yield_history_page(&staker, &asset, &0, &10).len(), 0);
+
+    client.open_yield_position(
+        &staker,
+        &asset,
+        &SCALE,
+        &(SCALE / 10),
+        &CompoundingMode::Daily,
+    );
+
+    // Record 5 accruals + 1 claim = 6 history entries
+    for i in 1..=5u64 {
+        env.ledger().set_timestamp(1_000 + i * SECONDS_PER_DAY);
+        client.accrue_yield(&staker, &asset);
+    }
+    client.claim_yield(&staker, &asset);
+
+    assert_eq!(client.yield_history_len(&staker, &asset), 6);
+
+    let full = client.yield_history(&staker, &asset);
+    assert_eq!(full.len(), 6);
+    for i in 0..5u32 {
+        let entry = full.get(i).unwrap();
+        assert!(!entry.is_claim);
+        assert_eq!(
+            entry.timestamp,
+            1_000 + (u64::from(i) + 1) * SECONDS_PER_DAY
+        );
+    }
+    assert!(full.get(5).unwrap().is_claim);
+
+    // Paginated slices match full history
+    let page1 = client.yield_history_page(&staker, &asset, &0, &2);
+    assert_eq!(page1.len(), 2);
+    assert_eq!(
+        page1.get(0).unwrap().timestamp,
+        full.get(0).unwrap().timestamp
+    );
+    assert_eq!(
+        page1.get(1).unwrap().timestamp,
+        full.get(1).unwrap().timestamp
+    );
+
+    let page2 = client.yield_history_page(&staker, &asset, &2, &3);
+    assert_eq!(page2.len(), 3);
+    assert_eq!(
+        page2.get(0).unwrap().timestamp,
+        full.get(2).unwrap().timestamp
+    );
+    assert_eq!(
+        page2.get(2).unwrap().timestamp,
+        full.get(4).unwrap().timestamp
+    );
+
+    // Partial trailing page
+    let tail = client.yield_history_page(&staker, &asset, &4, &10);
+    assert_eq!(tail.len(), 2);
+    assert!(tail.get(1).unwrap().is_claim);
+
+    // Edge cases: zero limit or out-of-bounds offset
+    assert_eq!(client.yield_history_page(&staker, &asset, &0, &0).len(), 0);
+    assert_eq!(client.yield_history_page(&staker, &asset, &6, &5).len(), 0);
+    assert_eq!(
+        client.yield_history_page(&staker, &asset, &100, &5).len(),
+        0
+    );
+}
+
+#[test]
+fn test_append_history_bounded_constant_cost() {
+    let (env, client) = setup();
+    env.ledger().set_timestamp(1_000);
+    let staker = Address::generate(&env);
+    let asset = symbol_short!("XLM");
+
+    client.open_yield_position(
+        &staker,
+        &asset,
+        &SCALE,
+        &(SCALE / 10),
+        &CompoundingMode::Daily,
+    );
+
+    // Warm up with first accrual so keys exist in persistent storage
+    env.ledger().set_timestamp(1_000 + SECONDS_PER_DAY);
+    client.accrue_yield(&staker, &asset);
+
+    // Measure cost of 2nd append (small history: len = 1 -> 2)
+    env.budget().reset_default();
+    env.ledger().set_timestamp(1_000 + 2 * SECONDS_PER_DAY);
+    client.accrue_yield(&staker, &asset);
+    let early_cpu = env.budget().cpu_instruction_cost();
+    let early_mem = env.budget().memory_bytes_cost();
+
+    // Grow history significantly (to 60 entries)
+    for i in 3..=60u64 {
+        env.budget().reset_unlimited();
+        env.ledger().set_timestamp(1_000 + i * SECONDS_PER_DAY);
+        client.accrue_yield(&staker, &asset);
+    }
+
+    // Measure cost of 61st append (long history: len = 60 -> 61)
+    env.budget().reset_default();
+    env.ledger().set_timestamp(1_000 + 61 * SECONDS_PER_DAY);
+    client.accrue_yield(&staker, &asset);
+    let late_cpu = env.budget().cpu_instruction_cost();
+    let late_mem = env.budget().memory_bytes_cost();
+
+    assert_eq!(client.yield_history_len(&staker, &asset), 61);
+    // With O(1) sequence-indexed storage, appending entry #61 does not read or
+    // re-serialize prior entries, keeping CPU cost within a tight constant
+    // factor of entry #2. (Soroban's in-memory test host MeteredOrdMap clones
+    // its key vector on each set(), adding minor linear test-harness memory
+    // overhead that does not occur on-chain where transaction footprints only
+    // load the accessed keys.)
+    assert!(
+        late_cpu <= early_cpu * 2,
+        "expected O(1) CPU cost: early={early_cpu}, late={late_cpu}"
+    );
+    assert!(
+        late_mem <= early_mem * 4,
+        "expected bounded memory cost: early={early_mem}, late={late_mem}"
+    );
+
+    // Verify entries are stored individually by sequence number rather than in
+    // a monolithic legacy Vec key.
+    env.as_contract(&client.address, || {
+        use crate::records::YieldDataKey;
+        let legacy_key = YieldDataKey::History(staker.clone(), asset.clone());
+        assert!(!env.storage().persistent().has(&legacy_key));
+        let count_key = YieldDataKey::HistoryCount(staker.clone(), asset.clone());
+        assert_eq!(
+            env.storage().persistent().get::<_, u64>(&count_key),
+            Some(61)
+        );
+        assert!(env.storage().persistent().has(&YieldDataKey::HistoryEntry(
+            staker.clone(),
+            asset.clone(),
+            0
+        )));
+        assert!(env.storage().persistent().has(&YieldDataKey::HistoryEntry(
+            staker.clone(),
+            asset.clone(),
+            60
+        )));
+    });
+}
