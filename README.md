@@ -97,7 +97,7 @@ Manages asset staking with alert thresholds, balance monitoring, and an accurate
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/FoxAIhelper/astraport-contracts.git
+   git clone https://github.com/redux-space/astraport-contracts.git
    cd astraport-contracts
    ```
 
