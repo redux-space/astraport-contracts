@@ -30,7 +30,7 @@ rustup target add wasm32-unknown-unknown
 ### 4. Clone and Setup Repository
 
 ```bash
-git clone https://github.com/FoxAIhelper/astraport-contracts.git
+git clone https://github.com/redux-space/astraport-contracts.git
 cd astraport-contracts
 cargo build
 ```
